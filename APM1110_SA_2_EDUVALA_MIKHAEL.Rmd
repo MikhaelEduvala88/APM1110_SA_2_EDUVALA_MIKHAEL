@@ -1,0 +1,734 @@
+---
+title: "APM1110 - Summative Assessment 2"
+author: "Mikhael Eduvala"
+date: "December 8, 2026"
+output:
+  html_document:
+    toc: true
+    number_sections: true
+  pdf_document:
+    toc: true
+subtitle: "Real-World Applications of Probability Distributions: The UCI Abalone Dataset"
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 6.5, fig.height = 3.8, fig.align = "center",
+                      out.width = "90%")
+library(ggplot2)
+library(knitr)
+set.seed(1110)            # reproducibility of every simulation below
+theme_set(theme_minimal(base_size = 11))
+fmt <- function(x, d = 4) formatC(x, format = "f", digits = d)
+```
+
+# Part I. Dataset Exploration and Preparation
+
+## Dataset description
+
+The data are the **Abalone** dataset from the UCI Machine Learning
+Repository (Nash et al., 1994; donated by Sam Waugh, 1995), available at
+<https://archive.ics.uci.edu/dataset/1/abalone>. It was collected by the
+Marine Resources Division, Marine Research Laboratories – Taroona
+(Department of Primary Industry and Fisheries, Tasmania) in a
+population-biology study of blacklip abalone (*Haliotis rubra*) from the
+north coast and islands of Bass Strait. Age is normally determined by
+cutting the shell, staining it and counting rings under a microscope,
+which is slow; the goal of the data is to relate easily obtained
+physical measurements to the number of rings (age $=$ Rings $+\,1.5$
+years).
+
+The file has no header row and 4,177 observations; the original donor
+notes state that the continuous measurements were **scaled by dividing
+by 200** for use with neural networks, so lengths and weights are in
+rescaled units and are used as given.
+
+```{r load}
+ab <- read.csv("abalone.csv", header = FALSE,
+               col.names = c("Sex", "Length", "Diameter", "Height", "Whole",
+                             "Shucked", "Viscera", "Shell", "Rings"))
+ab$Sex <- factor(ab$Sex, levels = c("M", "F", "I"),
+                 labels = c("Male", "Female", "Infant"))
+str(ab)
+```
+
+| Variable | Description | Type / scale |
+|------------------------|------------------------|------------------------|
+| Sex | Male, Female, Infant | Nominal |
+| Length, Diameter, Height | Shell dimensions (scaled mm) | Continuous, ratio |
+| Whole, Shucked, Viscera, Shell | Weights (scaled grams) | Continuous, ratio, nonnegative |
+| Rings | Growth rings; age $=$ Rings $+1.5$ | Discrete count, ratio |
+
+## Random variables
+
+Treating a randomly chosen abalone from the population as the random
+experiment, we define:
+
+- $R$ = number of **Rings** — discrete, support $\{1,2,\dots\}$, ratio
+  scale.
+- $L$ = **Length** — continuous, nonnegative, ratio scale.
+- $W$ = **Whole weight** — continuous, nonnegative, ratio scale.
+- $S$ = **Sex** — nominal categorical variable (used for conditioning).
+- $U$ = **Shucked weight** and $V$ = **Viscera weight** — continuous,
+  nonnegative (Part IV-D).
+
+## Data preparation
+
+```{r prep}
+cat("Missing values per column:\n"); print(colSums(is.na(ab)))
+cat("\nDuplicated rows:", sum(duplicated(ab)), "\n")
+cat("Rows with Height == 0:", sum(ab$Height == 0), "\n")
+cat("Rows with any non-positive measurement:",
+    sum(apply(ab[, 2:9], 1, function(r) any(r <= 0))), "\n")
+```
+
+```{r outliers}
+num <- ab[, c("Length","Diameter","Height","Whole","Shucked","Viscera","Shell","Rings")]
+iqr_out <- sapply(num, function(x) {
+  q <- quantile(x, c(.25, .75)); i <- diff(q)
+  sum(x < q[1] - 1.5 * i | x > q[2] + 1.5 * i)
+})
+kable(data.frame(Variable = names(iqr_out), `IQR-rule outliers` = iqr_out,
+                 check.names = FALSE), row.names = FALSE)
+ab[ab$Height > 0.4 | ab$Height == 0, ]
+```
+
+**Findings.** There are no missing values (consistent with the
+documentation) and no duplicated rows. Two abalone have a recorded
+`Height` of $0$, which is physically impossible for a living animal and
+is a data-entry artifact. Two others have extreme heights (0.515 and
+1.130) far above the rest. The IQR rule flags a modest number of high
+observations in every variable; these are biologically plausible (very
+large or very old animals, since the Rings distribution is
+right-skewed), so they are **retained**. Only the two zero-height rows
+are physically invalid (one of them, row 3997, also has a shell weight
+above its whole weight); because Height is **not** used in the analysis
+below, no row is deleted, and all 4,177 observations are retained for
+the weight, length and ring analyses.
+
+## Descriptive statistics and visualizations
+
+```{r desc}
+desc <- t(sapply(num, function(x) c(n = length(x), Mean = mean(x), SD = sd(x),
+                                    Min = min(x), Q1 = quantile(x, .25),
+                                    Median = median(x), Q3 = quantile(x, .75),
+                                    Max = max(x))))
+colnames(desc) <- c("n","Mean","SD","Min","Q1","Median","Q3","Max")
+kable(desc, digits = 3)
+kable(data.frame(Sex = levels(ab$Sex), Count = as.integer(table(ab$Sex)),
+                 Proportion = round(as.numeric(prop.table(table(ab$Sex))), 4)),
+      caption = "Distribution of Sex")
+```
+
+```{r desc-plots, fig.height=5}
+op <- par(mfrow = c(2, 3), mar = c(4, 4, 2, 1))
+hist(ab$Rings,   breaks = seq(0.5, 29.5, 1), col = "steelblue", main = "Rings", xlab = "Rings")
+hist(ab$Length,  breaks = 30, col = "steelblue", main = "Length", xlab = "Length")
+hist(ab$Whole,   breaks = 30, col = "steelblue", main = "Whole weight", xlab = "Whole weight")
+hist(ab$Shucked, breaks = 30, col = "steelblue", main = "Shucked weight", xlab = "Shucked weight")
+hist(ab$Viscera, breaks = 30, col = "steelblue", main = "Viscera weight", xlab = "Viscera weight")
+barplot(table(ab$Sex), col = "steelblue", main = "Sex")
+par(op)
+```
+
+```{r scatter}
+ggplot(ab, aes(Length, Whole, colour = Sex)) + geom_point(alpha = .4, size = 1) +
+  labs(title = "Whole weight vs. Length", x = "Length", y = "Whole weight")
+```
+
+**Interpretation.** Rings, and all four weight variables, are
+right-skewed with a long upper tail, while Length is left-skewed (most
+animals are fairly large). Whole weight rises *nonlinearly* (roughly
+cubically, as expected for volume/weight versus a linear dimension) with
+Length, so the two are strongly dependent. Infants cluster at small
+sizes.
+
+# Part II. Functions of Random Variables
+
+## Random variable and empirical distribution
+
+Let $X$ = **Rings** of a randomly selected abalone. Since $X$ is
+discrete, its empirical PMF is
+$$\hat p_X(x) = \frac{1}{n}\sum_{i=1}^{n}\mathbf 1\{x_i = x\},\qquad
+\hat F_X(x) = \frac{1}{n}\sum_{i=1}^{n}\mathbf 1\{x_i \le x\},\qquad n = 4177 .$$
+
+```{r p2-pmf}
+x   <- ab$Rings
+n   <- length(x)
+pmf <- table(x) / n
+xs  <- as.numeric(names(pmf))
+pX  <- as.numeric(pmf)
+cat("Sum of empirical PMF =", sum(pX), "\n")
+kable(data.frame(x = xs, count = as.integer(table(x)), p = round(pX, 4))[1:12, ],
+      caption = "Empirical PMF of Rings (first 12 support points)")
+```
+
+## Transformation $Y = g(X) = \ln(1 + X)$
+
+$g$ is strictly increasing and differentiable on $x \ge 0$ with inverse
+$g^{-1}(y) = e^{y}-1$, and $Y = g(X)$ maps $[0,\infty)$ onto
+$[0,\infty)$.
+
+## CDF approach
+
+For $y \ge 0$,
+$$F_Y(y) = P(Y \le y) = P\big(\ln(1+X) \le y\big) = P\big(1 + X \le e^{y}\big) = P\big(X \le e^{y}-1\big) = F_X\!\left(e^{y}-1\right),$$
+where the third equality uses that $\exp$ is increasing. For $y < 0$,
+$F_Y(y)=0$. Because $X$ is discrete here, $Y$ is discrete on the points
+$y_k = \ln(1+x_k)$ with $P(Y = y_k) = P(X = x_k)$. (For a continuous $X$
+with density $f_X$, differentiating gives
+$f_Y(y) = f_X(e^{y}-1)\,e^{y}$.)
+
+We check the identity numerically against the empirical distribution:
+
+```{r p2-cdf}
+y   <- log1p(x)
+FY  <- ecdf(y); FX <- ecdf(x)
+ygrid <- seq(0, max(y) + .2, length.out = 400)
+cat("Max |F_Y(y) - F_X(exp(y) - 1)| over grid:",
+    max(abs(FY(ygrid) - FX(exp(ygrid) - 1))), "\n")
+```
+
+The discrepancy is exactly $0$ (up to floating-point), confirming
+$F_Y(y)=F_X(e^y-1)$.
+
+## Moments
+
+```{r p2-moments}
+EX    <- sum(xs * pX)                         # E[X]
+EgX   <- sum(log1p(xs) * pX)                  # LOTUS: E[g(X)] = sum g(x) p(x)
+EX2   <- sum(xs^2 * pX)                       # E[X^2]
+VarX  <- EX2 - EX^2                           # Var(X) = E[X^2] - (E[X])^2
+EY2   <- sum(log1p(xs)^2 * pX)
+VarY  <- EY2 - EgX^2                          # Var(Y)
+res <- data.frame(
+  Quantity = c("E[X]", "E[g(X)] = E[ln(1+X)]  (LOTUS)", "E[X^2]", "Var(X)", "Var(Y)",
+               "g(E[X]) = ln(1+E[X])  (for Jensen comparison)"),
+  Value = c(EX, EgX, EX2, VarX, VarY, log1p(EX)))
+kable(res, digits = 5)
+cat("\nCheck against direct sample computations:",
+    all.equal(EgX, mean(y)), all.equal(VarY, mean((y - mean(y))^2)), "\n")
+```
+
+**Formulas and interpretation.**
+
+- $E[X]=\sum_x x\,p_X(x)=`r fmt(EX)`$: the average abalone has about
+  `r fmt(EX,2)` rings, i.e. an age of about `r fmt(EX+1.5,2)` years.
+- **LOTUS:** $E[g(X)]=\sum_x g(x)p_X(x)$ — we do not need the
+  distribution of $Y$. Result: $E[\ln(1+X)]=`r fmt(EgX)`$.
+- $E[X^2]=`r fmt(EX2)`$ and
+  $\mathrm{Var}(X)=E[X^2]-(E[X])^2=`r fmt(VarX)`$ (SD
+  $=`r fmt(sqrt(VarX),3)`$ rings).
+- $\mathrm{Var}(Y)=E[Y^2]-(E[Y])^2=`r fmt(VarY)`$. The log
+  transformation compresses the spread because it shrinks large values
+  proportionally more, and it reduces right skew.
+- **Jensen's inequality:** $g$ is concave, so $E[g(X)]\le g(E[X])$.
+  Indeed $`r fmt(EgX)` \le `r fmt(log1p(EX))`$; in general
+  $E[g(X)]\ne g(E[X])$ for nonlinear $g$.
+
+(These variances are those of the empirical distribution, i.e. divisor
+$n$; the sample variance with divisor $n-1$ differs by the factor
+$n/(n-1)$, which is negligible here.)
+
+## Empirical moment generating function
+
+$$\widehat M_X(t)=\frac1n\sum_{i=1}^n e^{t x_i}.$$ Since
+$M_X^{(k)}(0)=E[X^k]$, we have $M_X(0)=1$, $M_X'(0)=E[X]$ and
+$M_X''(0)=E[X^2]$; hence $\mathrm{Var}(X)=M_X''(0)-[M_X'(0)]^2$. For the
+empirical MGF these relations are exact:
+$\widehat M_X'(0)=\frac1n\sum x_i$ and
+$\widehat M_X''(0)=\frac1n\sum x_i^2$.
+
+```{r p2-mgf}
+Mhat <- function(t, v = x) sapply(t, function(tt) mean(exp(tt * v)))
+tv <- c(-0.2, -0.1, -0.05, 0, 0.05, 0.1, 0.2)
+kable(data.frame(t = tv, `MGF of X` = Mhat(tv), `MGF of Y` = Mhat(tv, y),
+                 check.names = FALSE), digits = 5)
+h <- 1e-4   # numerical derivatives at zero (central differences)
+d1 <- (Mhat(h) - Mhat(-h)) / (2 * h)
+d2 <- (Mhat(h) - 2 * Mhat(0) + Mhat(-h)) / h^2
+kable(data.frame(Quantity = c("M'(0) numerical", "E[X]", "M''(0) numerical", "E[X^2]"),
+                 Value = c(d1, EX, d2, EX2)), digits = 4)
+```
+
+The numerical derivatives of $\widehat M_X$ at $0$ reproduce $E[X]$ and
+$E[X^2]$ to several decimals.
+
+```{r p2-mgfplot}
+tg <- seq(-0.3, 0.3, length.out = 200)
+ggplot(data.frame(t = tg, M = Mhat(tg)), aes(t, M)) + geom_line(colour = "firebrick") +
+  geom_vline(xintercept = 0, linetype = 2) +
+  labs(title = expression(paste("Empirical MGF of Rings, ", hat(M)[X](t))), y = "M(t)")
+```
+
+## Graphs: original vs. transformed
+
+```{r p2-graphs, fig.height=6}
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+hist(x, breaks = seq(0.5, 29.5, 1), freq = FALSE, col = "steelblue",
+     main = "X = Rings (empirical PMF)", xlab = "x")
+hist(y, breaks = 30, freq = FALSE, col = "darkorange",
+     main = "Y = ln(1 + X)", xlab = "y")
+plot(ecdf(x), main = expression(paste(hat(F)[X](x))), xlab = "x", verticals = TRUE, do.points = FALSE)
+plot(ecdf(y), main = expression(paste(hat(F)[Y](y), " = ", hat(F)[X](e^y - 1))),
+     xlab = "y", verticals = TRUE, do.points = FALSE)
+par(op)
+```
+
+The shape of the CDF is preserved (monotone transformation), but the
+horizontal axis is stretched for small values and compressed for large
+values. The long right tail of $X$ is much shorter for $Y$, giving a
+more symmetric distribution.
+
+# Part III. Joint and Marginal Distributions
+
+We use $L$ = Length and $W$ = Whole weight.
+
+## Discretization
+
+Each continuous variable is split into three categories (Low, Medium,
+High) at its **tertiles** (the 1/3 and 2/3 empirical quantiles), so each
+marginal category has probability close to $1/3$. Categories are
+$(-\infty, q_{1/3}]$, $(q_{1/3}, q_{2/3}]$, $(q_{2/3}, \infty)$.
+Discretization loses within-category detail, but allows a finite joint
+PMF to be written as a table.
+
+```{r p3-cut}
+qL <- quantile(ab$Length, c(1/3, 2/3)); qW <- quantile(ab$Whole, c(1/3, 2/3))
+cutter <- function(v, q) cut(v, breaks = c(-Inf, q, Inf), labels = c("Low", "Medium", "High"))
+ab$Lcat <- cutter(ab$Length, qL)
+ab$Wcat <- cutter(ab$Whole,  qW)
+kable(data.frame(Variable = c("Length", "Whole weight"),
+                 `Low: <=` = c(qL[1], qW[1]), `Medium: (.., ..]` = c(qL[2], qW[2]),
+                 check.names = FALSE), digits = 4,
+      caption = "Category boundaries (Low <= first cutoff < Medium <= second cutoff < High)")
+```
+
+## Joint PMF
+
+$p(l,w)=P(L=l,W=w)=\dfrac{\#\{i: L_i=l, W_i=w\}}{n}$.
+
+```{r p3-joint}
+cnt   <- table(Length = ab$Lcat, Whole = ab$Wcat)
+joint <- cnt / n
+kable(round(addmargins(joint), 4), caption = "Joint PMF p(l, w) with marginal totals")
+```
+
+## Marginal distributions and verification
+
+$p_L(l)=\sum_w p(l,w)$ (row sums) and $p_W(w)=\sum_l p(l,w)$ (column
+sums).
+
+```{r p3-marg}
+pL <- rowSums(joint); pW <- colSums(joint)
+kable(data.frame(Category = names(pL), `p_L` = as.numeric(pL), `p_W` = as.numeric(pW),
+                 check.names = FALSE), digits = 4, caption = "Marginal PMFs")
+cat("Sum of joint probabilities:", sum(joint), "\n")
+cat("Sum p_L:", sum(pL), "  Sum p_W:", sum(pW), "\n")
+cat("Marginals equal direct tabulation (L):",
+    isTRUE(all.equal(as.numeric(pL), as.numeric(table(ab$Lcat) / n))), "\n")
+cat("Marginals equal direct tabulation (W):",
+    isTRUE(all.equal(as.numeric(pW), as.numeric(table(ab$Wcat) / n))), "\n")
+```
+
+All joint probabilities are nonnegative and sum to 1; the row and column
+sums reproduce the directly tabulated marginals, so the table is a
+valid, self-consistent PMF.
+
+## A joint probability
+
+$P(L \le \text{Medium},\ W \le \text{Medium})$ (the joint CDF at
+(Medium, Medium)):
+
+```{r p3-prob}
+p_lm <- sum(joint[c("Low", "Medium"), c("Low", "Medium")])
+p_hh <- joint["High", "High"]
+p_cross <- joint["High", "Low"] + joint["Low", "High"]
+cat("P(L<=Medium, W<=Medium) =", fmt(p_lm), "\n")
+cat("P(L=High, W=High)       =", fmt(p_hh), "\n")
+cat("P(L=High, W=Low) + P(L=Low, W=High) =", fmt(p_cross), "\n")
+```
+
+About `r fmt(p_lm*100,1)`% of abalone are at most medium in *both*
+length and weight, and `r fmt(p_hh*100,1)`% are high in both. Mismatched
+extremes (long but light, or short but heavy) are nearly impossible
+(`r fmt(p_cross*100,2)`%).
+
+## Visualization
+
+```{r p3-plot}
+jd <- as.data.frame(joint)
+ggplot(jd, aes(Whole, Length, fill = Freq)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.3f", Freq)), size = 4) +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  labs(title = "Empirical joint PMF of (Length, Whole weight)",
+       x = "Whole weight category", y = "Length category", fill = "p(l, w)")
+```
+
+**Interpretation.** Probability mass is concentrated on the diagonal
+(Low–Low, Medium–Medium, High–High). Off-diagonal cells are small and
+the corner cells (Low–High, High–Low) are essentially empty. Length and
+whole weight therefore move together very strongly — a longer shell
+implies a heavier animal.
+
+# Part IV. Conditional Distributions and Stochastic Independence
+
+## A. Conditional distributions (discrete)
+
+$$p_{W\mid L}(w\mid l)=\frac{p(l,w)}{p_L(l)},\qquad p_{L\mid W}(l\mid w)=\frac{p(l,w)}{p_W(w)}.$$
+
+```{r p4a}
+cond_W_given_L <- prop.table(joint, 1)    # rows sum to 1
+cond_L_given_W <- prop.table(joint, 2)    # columns sum to 1
+kable(round(cond_W_given_L, 4), caption = "Conditional PMF  P(Whole weight = w | Length = l)  (rows sum to 1)")
+kable(round(cond_L_given_W, 4), caption = "Conditional PMF  P(Length = l | Whole weight = w)  (columns sum to 1)")
+cat("Row sums:", rowSums(cond_W_given_L), "\n")
+```
+
+The conditional PMF of Whole weight given **Length = Low** is
+`r paste(round(cond_W_given_L["Low",],3), collapse = " / ")` (Low /
+Medium / High). Given Length = Medium it is
+`r paste(round(cond_W_given_L["Medium",],3), collapse = " / ")`, and
+given Length = High it is
+`r paste(round(cond_W_given_L["High",],3), collapse = " / ")`. The
+distribution of weight shifts almost entirely from the Low category to
+the High category as the length category increases, so knowing length
+changes the probabilities of weight a great deal.
+
+A second discrete example uses **Sex** and a categorized Rings variable
+(age class):
+
+```{r p4a-sex}
+ab$Age <- cut(ab$Rings, breaks = c(0, 7, 10, Inf), labels = c("Young (<=7)", "Middle (8-10)", "Old (>=11)"))
+tab_sa <- table(Sex = ab$Sex, Age = ab$Age) / n
+kable(round(prop.table(tab_sa, 1), 4), caption = "P(Age class | Sex)")
+```
+
+Infants are concentrated in the young age class, while males and females
+are spread over middle and older classes and have very similar profiles
+to each other.
+
+## B. Conditional distributions of a continuous variable
+
+Whole weight conditional on Sex: $f_{W\mid S}(w\mid s)$, with
+$E[W\mid S=s]$ and $\mathrm{Var}(W\mid S=s)$ estimated from the
+observations in group $s$.
+
+```{r p4b}
+cm <- aggregate(Whole ~ Sex, ab, function(v) c(n = length(v), Mean = mean(v),
+                Var = mean((v - mean(v))^2), SD = sqrt(mean((v - mean(v))^2)),
+                Median = median(v)))
+cm <- do.call(data.frame, cm); names(cm) <- c("Sex","n","E[W|S]","Var(W|S)","SD","Median")
+kable(cm, digits = 4, caption = "Conditional means and variances of Whole weight given Sex")
+
+ggplot(ab, aes(Whole, fill = Sex)) + geom_density(alpha = .45) +
+  labs(title = "Conditional densities of Whole weight given Sex", x = "Whole weight")
+ggplot(ab, aes(Whole)) + geom_histogram(bins = 30, fill = "steelblue", colour = "white") +
+  facet_wrap(~ Sex, ncol = 1) + labs(title = "Whole weight by Sex", x = "Whole weight")
+```
+
+**Consistency checks (Law of total expectation / variance).**
+
+```{r p4b-total}
+pS <- as.numeric(table(ab$Sex) / n)
+mu_s <- cm[["E[W|S]"]]; v_s <- cm[["Var(W|S)"]]
+cat("E[W] = sum E[W|s] P(s):", sum(mu_s * pS), " | direct mean:", mean(ab$Whole), "\n")
+cat("Var(W) = E[Var(W|S)] + Var(E[W|S]):",
+    sum(v_s * pS) + sum(pS * (mu_s - sum(mu_s * pS))^2),
+    " | direct (divisor n):", mean((ab$Whole - mean(ab$Whole))^2), "\n")
+```
+
+**Interpretation.** The conditional distribution of Whole weight clearly
+depends on Sex: infants are much lighter (lower mean and much smaller
+variance), while males and females have similar, higher and more
+spread-out distributions, with females slightly heavier on average. The
+infant density is concentrated near zero and strongly right-skewed.
+Since the conditional distributions differ, Sex and Whole weight are
+**not independent**. The total expectation and total variance identities
+hold exactly.
+
+## C. Stochastic independence
+
+Random variables $L$ and $W$ are independent iff $p(l,w)=p_L(l)p_W(w)$
+for **all** $(l,w)$.
+
+```{r p4c}
+prod_marg <- outer(pL, pW)                 # expected joint under independence
+dimnames(prod_marg) <- dimnames(joint)
+kable(round(prod_marg, 4), caption = "Product of marginals p_L(l) p_W(w)")
+diffm <- joint - prod_marg
+kable(round(diffm, 4), caption = "Difference  p(l, w) - p_L(l) p_W(w)")
+kable(round(joint / prod_marg, 3), caption = "Ratio p(l, w) / (p_L(l) p_W(w)); equals 1 under independence")
+cat("Max absolute difference:", fmt(max(abs(diffm))), "\n")
+```
+
+```{r p4c-tests}
+chi <- chisq.test(cnt)
+print(chi)
+MI <- sum(ifelse(joint > 0, joint * log(joint / prod_marg), 0))
+cat("Mutual information I(L;W) =", fmt(MI), "nats (0 iff independent)\n")
+cat("Pearson correlation (for reference only):", fmt(cor(ab$Length, ab$Whole)), "\n")
+```
+
+**Conclusion.** For independence, every cell of the joint table must
+equal the product of its marginals. Here, the Low–Low, Medium–Medium and
+High–High cells are far *above* $\approx 1/9 \approx 0.111$ (ratios well
+above 1), while the Low–High and High–Low cells are near $0$ (ratios
+near 0). The maximal cell discrepancy is `r fmt(max(abs(diffm)))`, the
+chi-square test of independence gives
+$\chi^2 = `r fmt(unname(chi$statistic),1)`$ on`r
+unname(chi$parameter)` d.f. ($p \<
+0.001$), and the mutual information is clearly
+positive. Therefore **Length and Whole weight are not independent**. The correlation coefficient
+is shown only as supporting evidence: zero correlation would not by itself imply independence
+(it only rules out *linear* dependence), so the conclusion rests on the cell-by-cell comparison$p(l,w)\$
+vs. $p_L(l)p_W(w)$ above. (The chi-square test treats the observations
+as independent draws, which is itself an approximation.)
+
+## D. Sums of independent random variables
+
+Let $U$ = Shucked weight and $V$ = Viscera weight (both nonnegative,
+grams). We want the distribution of $T=U+V$.
+
+- **Paired:** $T_{\text{paired}}=U_i+V_i$ from the same animal (keeps
+  their dependence).
+- **Independent [Simulation]:** draw $U^*$ from the empirical marginal
+  of $U$ and **independently** $V^*$ from the empirical marginal of $V$
+  (sampling each column with replacement, separately), then form
+  $U^*+V^*$.
+
+```{r p4d}
+U <- ab$Shucked; V <- ab$Viscera
+Nsim <- 100000
+Tind <- sample(U, Nsim, replace = TRUE) + sample(V, Nsim, replace = TRUE)
+Tpair <- U + V
+vv <- function(z) mean((z - mean(z))^2)
+cmp <- data.frame(
+  Version = c("Paired (observed U_i + V_i)", "Independent resampled (simulation)",
+              "Theory: independent  Var = Var(U)+Var(V)", "Theory: dependent  Var = Var(U)+Var(V)+2Cov(U,V)"),
+  Mean = c(mean(Tpair), mean(Tind), mean(U) + mean(V), mean(U) + mean(V)),
+  Variance = c(vv(Tpair), vv(Tind), vv(U) + vv(V),
+               vv(U) + vv(V) + 2 * mean((U - mean(U)) * (V - mean(V)))))
+kable(cmp, digits = 5)
+cat("Corr(U, V) in the data:", fmt(cor(U, V)), "\n")
+```
+
+```{r p4d-plot}
+dd <- rbind(data.frame(T = Tpair, Type = "Paired (observed)"),
+            data.frame(T = Tind,  Type = "Independent (simulated)"))
+ggplot(dd, aes(T, colour = Type, fill = Type)) + geom_density(alpha = .3) +
+  labs(title = "Distribution of Shucked + Viscera weight", x = "U + V")
+```
+
+**MGF multiplication property.** If $U$ and $V$ are independent, then
+$M_{U+V}(t)=E[e^{t(U+V)}]=E[e^{tU}]E[e^{tV}]=M_U(t)M_V(t)$. This fails
+when $U,V$ are dependent. We verify with empirical MGFs:
+
+```{r p4d-mgf}
+tv <- c(0.5, 1, 2, 3)
+kable(data.frame(t = tv,
+  `M_U(t) M_V(t)` = Mhat(tv, U) * Mhat(tv, V),
+  `MGF of independent sum (sim.)` = Mhat(tv, Tind),
+  `MGF of paired sum` = Mhat(tv, Tpair), check.names = FALSE), digits = 4)
+```
+
+**Interpretation.** Both sums have the same mean, because
+$E[U+V]=E[U]+E[V]$ holds *regardless* of dependence. The variances
+differ: independence gives $\mathrm{Var}(U)+\mathrm{Var}(V)$, whereas
+the paired data have the extra term $2\,\mathrm{Cov}(U,V)>0$ (shucked
+and viscera weights are strongly positively correlated, since big
+animals have both big meat and big guts). Hence the paired sum is *more
+spread out* than the independent sum. The MGF of the simulated
+independent sum matches the product $M_U(t)M_V(t)$, while the MGF of the
+paired sum is larger, exactly as the multiplication property predicts
+only under independence.
+
+# Part V. Limit Theorems
+
+Let $X$ = **Rings**, with empirical-distribution mean $\mu$ and standard
+deviation $\sigma$ (divisor $n$).
+
+```{r p5-setup}
+mu <- mean(x); sig2 <- mean((x - mu)^2); sig <- sqrt(sig2)
+cat("mu =", fmt(mu), " sigma^2 =", fmt(sig2), " sigma =", fmt(sig), "\n")
+```
+
+## A. Markov's and Chebyshev's inequalities
+
+**Markov** (for $X\ge 0$, $a>0$): $P(X\ge a)\le \mu/a$. **Chebyshev**
+($k>0$): $P(|X-\mu|\ge k)\le \sigma^2/k^2$.
+
+```{r p5a}
+a <- c(12, 15, 20)
+mk <- data.frame(a = a, `Markov bound mu/a` = pmin(1, mu / a),
+                 `Empirical P(X>=a)` = sapply(a, function(t) mean(x >= t)), check.names = FALSE)
+kable(mk, digits = 4, caption = "Markov's inequality")
+k <- c(3, 5, 7)
+ch <- data.frame(k = k, `Chebyshev bound sigma^2/k^2` = pmin(1, sig2 / k^2),
+                 `Empirical P(|X-mu|>=k)` = sapply(k, function(t) mean(abs(x - mu) >= t)),
+                 check.names = FALSE)
+kable(ch, digits = 4, caption = "Chebyshev's inequality")
+```
+
+**Interpretation.** Both bounds hold in every case (empirical $\le$
+bound), but they are far from tight. For instance $P(X\ge 20)$ is
+bounded by `r fmt(mu/20)` but is empirically only `r fmt(mean(x>=20))`.
+The inequalities use only limited information (the mean for Markov; the
+mean and variance for Chebyshev) and must hold for **every**
+distribution with those moments, including worst-case ones that put mass
+exactly at the bound. The actual Rings distribution is unimodal and
+concentrated near its mean, so the real tail probabilities are far
+smaller. The bounds are therefore guaranteed upper limits, not exact
+probabilities.
+
+## B. Weak Law of Large Numbers
+
+**Resampling.** Drawing from $\hat F_X$ *with replacement* produces
+i.i.d. draws from the empirical distribution: each draw picks
+observation $i$ with probability $1/n$, independently of previous draws,
+with $E=\mu$ and $\mathrm{Var}=\sigma^2$. This is a property of the
+resampling mechanism, so it does **not** require the 4,177 original
+observations to be independent of one another. The simulation therefore
+describes sample means from the *empirical population* with true mean
+$\mu$.
+
+```{r p5b}
+reps <- 5000
+ns <- c(10, 30, 50, 100)
+sim_means <- lapply(ns, function(m) replicate(reps, mean(sample(x, m, replace = TRUE))))
+names(sim_means) <- ns
+eps <- 0.5
+wl <- data.frame(n = ns,
+  `Mean of sample means` = sapply(sim_means, mean),
+  `SD of sample means` = sapply(sim_means, sd),
+  `Theory sigma/sqrt(n)` = sig / sqrt(ns),
+  `P(|Xbar - mu| > 0.5) simulated` = sapply(sim_means, function(z) mean(abs(z - mu) > eps)),
+  `Chebyshev bound sigma^2/(n eps^2)` = pmin(1, sig2 / (ns * eps^2)),
+  check.names = FALSE)
+kable(wl, digits = 4)
+```
+
+```{r p5b-plot, fig.height=4.5}
+wd <- do.call(rbind, lapply(seq_along(ns), function(i)
+  data.frame(xbar = sim_means[[i]], n = factor(paste("n =", ns[i]), levels = paste("n =", ns)))))
+ggplot(wd, aes(xbar)) + geom_histogram(bins = 40, fill = "steelblue", colour = "white") +
+  geom_vline(xintercept = mu, colour = "red", linetype = 2) +
+  facet_wrap(~ n, ncol = 2) + labs(title = "Sample means concentrate around mu (red line)",
+                                   x = "Sample mean of Rings")
+```
+
+**Explanation.** As $n$ increases, the sample means pile up more and
+more tightly around $\mu$ (spread $=\sigma/\sqrt n$) and
+$P(|\bar X_n-\mu|>\varepsilon)$ falls toward $0$. This is the **Weak Law
+of Large Numbers**: for every $\varepsilon>0$,
+$P(|\bar X_n-\mu|>\varepsilon)\to 0$. It can be proved with Chebyshev:
+$P(|\bar X_n-\mu|\ge\varepsilon)\le\sigma^2/(n\varepsilon^2)\to 0$. The
+table shows the simulated probabilities below the Chebyshev bound.
+
+## C. Central Limit Theorem
+
+Standardize: $Z_n=\dfrac{\bar X_n-\mu}{\sigma/\sqrt n}$. The CLT states
+$Z_n\xrightarrow{d}N(0,1)$.
+
+```{r p5c, fig.height=6}
+reps <- 5000
+ns_c <- c(5, 10, 30, 100)
+Z <- lapply(ns_c, function(m) {
+  xb <- replicate(reps, mean(sample(x, m, replace = TRUE)))
+  (xb - mu) / (sig / sqrt(m))
+})
+names(Z) <- ns_c
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+for (i in seq_along(ns_c)) {
+  hist(Z[[i]], breaks = 40, freq = FALSE, col = "lightsteelblue", border = "white",
+       main = paste("Z_n, n =", ns_c[i]), xlab = "z", xlim = c(-4, 4))
+  curve(dnorm(x), add = TRUE, col = "red", lwd = 2)
+}
+par(op)
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+for (i in seq_along(ns_c)) { qqnorm(Z[[i]], main = paste("Normal Q-Q, n =", ns_c[i])); qqline(Z[[i]], col = "red") }
+par(op)
+kable(data.frame(n = ns_c, Mean = sapply(Z, mean), SD = sapply(Z, sd),
+                 Skewness = sapply(Z, function(z) mean((z - mean(z))^3) / sd(z)^3),
+                 `Max |ECDF - Phi|` = sapply(Z, function(z) max(abs(ecdf(z)(sort(z)) - pnorm(sort(z)))))
+                 , check.names = FALSE), digits = 4, row.names = FALSE,
+      caption = "Standardized sample means: closeness to N(0, 1)")
+```
+
+As $n$ grows, $Z_n$ has mean $\approx 0$, SD $\approx 1$, skewness
+$\to 0$ and the histogram and Q–Q plot converge to the standard normal
+curve, even though Rings itself is right-skewed. (At $n=5$ some residual
+skewness remains.)
+
+**CLT probability approximation.** For $n = 50$, approximate
+$P(\bar X_{50} > 10.5)$:
+$$P(\bar X_{n}>c)\approx 1-\Phi\!\left(\frac{c-\mu}{\sigma/\sqrt n}\right).$$
+
+```{r p5c-prob}
+nn <- 50; cc <- 10.5; cc2 <- 9.5
+xb50 <- replicate(10000, mean(sample(x, nn, replace = TRUE)))
+clt1 <- 1 - pnorm((cc - mu) / (sig / sqrt(nn)))
+sim1 <- mean(xb50 > cc)
+clt2 <- pnorm((cc2 - mu) / (sig / sqrt(nn)))
+sim2 <- mean(xb50 < cc2)
+kable(data.frame(Event = c("P(Xbar_50 > 10.5)", "P(Xbar_50 < 9.5)"),
+                 `CLT normal approximation` = c(clt1, clt2),
+                 `Simulated (10,000 reps)` = c(sim1, sim2),
+                 Difference = c(clt1 - sim1, clt2 - sim2), check.names = FALSE), digits = 4)
+```
+
+**Interpretation.** The normal approximation `r fmt(clt1)` agrees
+closely with the simulated probability `r fmt(sim1)` (differences of
+about 0.01 or less arise from Monte Carlo error and the remaining
+skewness of the sampling distribution at $n=50$). The CLT therefore
+gives accurate probabilities for the sample mean without needing the
+exact distribution of Rings.
+
+## D. Interpretation: WLLN vs. CLT
+
+The **WLLN** describes *where* the sample mean goes: it converges in
+probability to $\mu$, so the distribution of $\bar X_n$ collapses to a
+point as $n\to\infty$ (the first-order behaviour). The **CLT** describes
+*how* the sample mean fluctuates around $\mu$: after magnifying the
+error by $\sqrt n$, the fluctuation $\sqrt n(\bar X_n-\mu)/\sigma$ has
+an approximately standard normal shape, with typical error of order
+$\sigma/\sqrt n$ (the second-order behaviour). The WLLN says the error
+shrinks to zero; the CLT says what the shrinking error looks like and
+lets us attach probabilities to it.
+
+# Part VI. Summary and Reproducibility
+
+- **Empirical results:** descriptive statistics, empirical
+  PMFs/CDFs/MGFs, joint/conditional tables, and the Markov and Chebyshev
+  comparisons were computed directly from the 4,177 observed abalone.
+- **Theoretical results:** CDF method, LOTUS, MGF-derivative relations,
+  the independence criterion, total expectation/variance, MGF
+  multiplication, Markov/Chebyshev bounds, WLLN and CLT.
+- **Simulation findings:** independent resampling of Shucked and Viscera
+  weights (Part IV-D), and the WLLN and CLT experiments (Part V; 5,000
+  to 10,000 replications each), all drawn with replacement from the
+  empirical distribution with `set.seed(1110)`.
+
+```{}
+```
+
+# References
+
+- Nash, W. J., Sellers, T. L., Talbot, S. R., Cawthorn, A. J., &
+  Ford, W. B. (1994). *The Population Biology of Abalone (Haliotis
+  species) in Tasmania. I. Blacklip Abalone (H. rubra) from the North
+  Coast and Islands of Bass Strait.* Sea Fisheries Division, Technical
+  Report No. 48.
+- Nash, W. et al. (1995). *Abalone* [Dataset]. UCI Machine Learning
+  Repository. <https://archive.ics.uci.edu/dataset/1/abalone>
+- Waugh, S. (1995). *Extending and benchmarking Cascade-Correlation*
+  (PhD thesis). University of Tasmania.
+- Casella, G., & Berger, R. L. (2002). *Statistical Inference* (2nd
+  ed.). Duxbury.
+- Ross, S. M. (2019). *A First Course in Probability* (10th ed.).
+  Pearson.
+- R Core Team (2024). *R: A Language and Environment for Statistical
+  Computing.* R Foundation for Statistical Computing.
